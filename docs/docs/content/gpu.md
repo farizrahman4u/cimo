@@ -2,7 +2,8 @@
 
 cimo compiles explicit GPU kernels, written in C, to PTX and loads them through the NVIDIA driver. Nothing else is
 needed: no CUDA toolkit, no NVRTC, no compiler on the machine. `libcuda` (`nvcuda.dll` on Windows) is reached by
-`dlsym`.
+`dlsym`. The same kernel C also compiles to WGSL and runs through WebGPU, natively or in a browser tab: see
+[WebGPU](webgpu.md).
 
 ```python
 import array
@@ -131,4 +132,4 @@ Speed on an NVIDIA L4 against nvcc 12.9 (`-O3`) on the same files, with the same
 memory-bound kernels, a shared-memory matrix product and an `mma.sync` loop, and 12% slower on a tiled bf16 GEMM with a
 GELU epilogue. A 100-line kernel compiles to PTX in under a second; a launch costs about 4 µs from Python.
 
-Only NVIDIA GPUs for now. Not yet: other GPUs, and `#pragma` parallel loops.
+PTX for NVIDIA GPUs, and WGSL for the others through [WebGPU](webgpu.md). Not yet: `#pragma` parallel loops.

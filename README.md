@@ -218,6 +218,8 @@ k.saxpy(2.0, gpu.array(x), y_dev, n, grid=n // 256, block=256)
 ```
 
 Within a few percent of nvcc on the same file for most kernels measured. See [GPU kernels](docs/docs/content/gpu.md).
+The same kernels (without `__gpu_asm`, and in 32-bit types) also compile to WGSL and run through WebGPU, natively
+with `wgpu` or in a browser tab: `cimo.gpu.webgpu.device()`. See [WebGPU](docs/docs/content/webgpu.md).
 
 ## Platforms
 
@@ -228,6 +230,7 @@ Within a few percent of nvcc on the same file for most kernels measured. See [GP
 | Windows arm64 / x64  | arm64, amd64 | `VirtualAlloc` + `VirtualProtect` |
 | Pyodide / browser    | WebAssembly  | shared-memory side module         |
 | NVIDIA GPUs          | PTX          | the driver (`libcuda`), no toolkit |
+| GPUs with WebGPU     | WGSL         | `wgpu` natively, or the browser    |
 
 ## How it works
 
@@ -245,7 +248,7 @@ differential-tested against gcc on randomly generated programs.
 ## Status
 
 Pre-release. Runs on Linux, macOS and Windows (arm64 and x86-64) and in the browser, auto-vectorizes on
-arm64 and x86-64, and runs `#pragma omp parallel for` loops on every core (one thread in the browser). Explicit GPU kernels run on NVIDIA GPUs through the driver. Differential-tested against gcc on random programs (Csmith, YARPGen) on both architectures.
+arm64 and x86-64, and runs `#pragma omp parallel for` loops on every core (one thread in the browser). Explicit GPU kernels run on NVIDIA GPUs through the driver, and on other GPUs through WebGPU. Differential-tested against gcc on random programs (Csmith, YARPGen) on both architectures.
 Planned:
 
 - Auto-vectorization of more loops (float `max`/`min` written as comparisons, `argmax`, 8- and 16-bit elements, outer loops), and on WebAssembly
@@ -254,7 +257,7 @@ Planned:
 - `cimo report`: which loops were optimized, and why the others weren't
 - Checking at call time that an array matches a VLA parameter's shape
 - Struct arguments by value, from a ctypes structure or a `dict`
-- GPU: launches recorded as one driver graph; other GPUs (WebGPU, Vulkan); `#pragma` parallel loops on the GPU
+- GPU: launches recorded as one driver graph; other GPUs through Vulkan; `#pragma` parallel loops on the GPU
 
 ## Repository
 

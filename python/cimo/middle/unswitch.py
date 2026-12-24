@@ -225,7 +225,8 @@ def clone(fn, lp, E, exits, subst=None, envout=None):
     its copy}."""
     subst = subst or {}
     env = {}
-    for b in lp.blocks:
+    order = sorted(lp.blocks, key=lambda x: x.id)  # not the set's order (addresses): the copies' numbers follow
+    for b in order:
         for p in ir.phis(b):
             env[rval(p.to)] = ir.newtmp('us', p.cls, fn)
         for i in ir.ins(b):
@@ -235,7 +236,6 @@ def clone(fn, lp, E, exits, subst=None, envout=None):
     def m(r):
         return env.get(rval(r), subst.get(r, r)) if ir.istmp(r) else r
 
-    order = sorted(lp.blocks, key=lambda x: x.id)
     copy = {}
     after = order[-1]
     for b in order:

@@ -28,9 +28,10 @@ class Loop:
         return [p for p in self.header.pred[:self.header.npred] if p not in self.blocks]
 
     def exits(self):
-        """(from, to) edges leaving the loop."""
+        """(from, to) edges leaving the loop, in the order of the blocks' numbers (not the set's, which is their
+        addresses': what the callers make for each exit would be numbered differently in every process)."""
         out = []
-        for b in self.blocks:
+        for b in sorted(self.blocks, key=lambda x: x.id):
             for s in ir.succs(b):
                 if s not in self.blocks:
                     out.append((b, s))

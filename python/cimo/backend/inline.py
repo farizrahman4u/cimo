@@ -43,7 +43,7 @@ class Body:
     [(name, cls)] from Tmp0 on, constants, parameters [(op, cls, to)], the return value's
     class (None: void) and the instruction count; with q values (ext.vector), their width (Lnk.qbytes), so a
     callee goes only into callers of that width."""
-    __slots__ = ('name', 'blocks', 'tmps', 'cons', 'pars', 'retk', 'size', 'qbytes')
+    __slots__ = ('name', 'blocks', 'tmps', 'cons', 'pars', 'retk', 'size', 'qbytes', 'must')
 
 
 def _symname(fn, r):
@@ -168,8 +168,8 @@ def snapshot(fn, limit):
                 if not start or rtype(i.arg[0]) != RCon:
                     return None
                 slots += fn.con[rval(i.arg[0])].i
-                if slots > SLOTS_LIMIT:
-                    return None
+                if slots > SLOTS_LIMIT and D.T.name != 'wgsl':  # WGSL has no stack to overflow, and a function
+                    return None                                  # that stays a call there can't be passed a buffer
             elif o == D.Odbgloc:
                 pass
             elif o in (D.Ovastart, D.Ogetsp, D.Osetsp, D.Oargc, D.Oarge):
@@ -208,7 +208,137 @@ def snapshot(fn, limit):
     body.size = size
     hasq = any(c == D.Kq for _, c in body.tmps) or any(D.isqop(i.op) for blk in blocks for i in blk[2])
     body.qbytes = fn.lnk.qbytes if hasq else None
+    body.must = False
     return body
+
+
+def _bases(fn, entry):
+    """WGSL: what each class l temporary of fn is an address into, as gpu/backend/wgsl/emit.py's bases() sees it:
+    'F' the frame, ('P', n) parameter n (a frame address there unless a call passes it more), 'N' a number, 'X'
+    anything else (a buffer, data, not known). entry: fn is a kernel, its pointers buffers."""
+    sp = {}
+    npar = 0
+    b = fn.start
+    while b:
+        for i in b.ins:
+            if D.ispar(i.op):
+                if rtype(i.to) == RTmp and i.cls == Kl:
+                    sp[rval(i.to)] = 'F' if i.op == D.Oparc else 'X' if entry or i.op == D.Opare else ('P', npar)
+                npar += 1
+            elif D.isalloc(i.op) and rtype(i.to) == RTmp:
+                sp[rval(i.to)] = 'F'
+        b = b.link
+
+    def of(r):
+        if rtype(r) == RTmp:
+            return sp.get(rval(r)) if fn.tmp[rval(r)].cls == Kl else 'N'
+        if rtype(r) == RCon and fn.con[rval(r)].type == CAddr:
+            return 'X'
+        return 'N'
+
+    def meet(a, b):
+        return b if a is None else a if b is None or a == b else 'X'
+
+    pinned = set(sp)
+    changed = True
+    while changed:
+        changed = False
+        b = fn.start
+        while b:
+            p = b.phi
+            while p:
+                if p.cls == Kl and rtype(p.to) == RTmp:
+                    v = None
+                    for a in p.arg[:p.narg]:
+                        v = meet(v, of(a))
+                    if v is not None and sp.get(rval(p.to)) != v:
+                        sp[rval(p.to)] = v
+                        changed = True
+                p = p.link
+            for i in b.ins:
+                if rtype(i.to) != RTmp or i.cls != Kl or rval(i.to) in pinned:
+                    continue
+                o = i.op
+                a0, a1 = i.arg[0], i.arg[1]
+                if o == D.Ocopy:
+                    v = of(a0)
+                elif o == D.Oadd:
+                    x, y = of(a0), of(a1)
+                    v = None if x is None or y is None else y if x == 'N' else x if y == 'N' else 'X'
+                elif o == D.Osub:
+                    x, y = of(a0), of(a1)
+                    v = None if x is None or y is None else x if y == 'N' else 'N' if x == y and x != 'X' else 'X'
+                elif o in (D.Omul, D.Oshl, D.Oand, D.Oor, D.Oxor):
+                    x, y = of(a0), of(a1)
+                    v = None if x is None or y is None else 'N' if x == y == 'N' else 'X'
+                elif o == D.Oneg:
+                    x = of(a0)
+                    v = None if x is None else 'N' if x == 'N' else 'X'
+                elif o == D.Osel1:
+                    v = meet(of(a0), of(a1))
+                elif D.isext(o) or o in (D.Oloadsw, D.Oloaduw, D.Oloadsb, D.Oloadub, D.Oloadsh, D.Oloaduh,
+                                         D.Ostosi, D.Ostoui):
+                    v = 'N'
+                else:
+                    v = 'X'
+                if v is not None and sp.get(rval(i.to)) != v:
+                    sp[rval(i.to)] = v
+                    changed = True
+            b = b.link
+    return of
+
+
+def _wgslmust(fns, byid):
+    """WGSL: the functions that can't stay functions there, so that their calls inline whatever their size and
+    number: gpu/backend/wgsl/emit.py raises for a call that passes a class l argument that isn't an address in the
+    caller's frame (a pointer into a buffer, or a 64-bit integer), or that returns a class l result. A frame address
+    that is the caller's own parameter is one only while the caller stays a function."""
+    from .. import middle
+    from .util import intern
+    kernels = set(middle.params.get('#gpukernels', ())) if middle.params else set()
+    must = set()
+    calls = []  # (caller, callee, parameter numbers of the caller passed as addresses)
+    for fn in fns:
+        b = fn.start
+        while b:
+            if b.jmp.type == D.Jretl:
+                must.add(intern(fn.name))
+            b = b.link
+        of = None
+        b = fn.start
+        while b:
+            for j, i in enumerate(b.ins):
+                if i.op != D.Ocall:
+                    continue
+                s = _symname(fn, i.arg[0])
+                if s is None or s not in byid:
+                    continue
+                if of is None:
+                    of = _bases(fn, fn.name in kernels)
+                if rtype(i.to) == RTmp and i.cls == Kl:
+                    must.add(s)
+                k = j
+                via = False
+                while k > 0 and D.isarg(b.ins[k - 1].op):
+                    k -= 1
+                    a = b.ins[k]
+                    if a.op == D.Oarg and a.cls == Kl:
+                        v = of(a.arg[0])
+                        if isinstance(v, tuple):
+                            via = True
+                        elif v != 'F':
+                            must.add(s)
+                if via:
+                    calls.append((intern(fn.name), s))
+            b = b.link
+    changed = True
+    while changed:  # a callee given the parameter of a caller that inlines is given what that caller is
+        changed = False
+        for caller, s in calls:
+            if caller in must and s not in must:
+                must.add(s)
+                changed = True
+    return must
 
 
 def _args(b, j, body):
@@ -441,10 +571,10 @@ def expand(fn, bodies, cap=None, once=None):
                     s = _symname(fn, i.arg[0])
                     body = bodies.get(s) if s is not None else None
                     if body is not None and body.name != fn.name and body.qbytes in (None, fn.lnk.qbytes) and \
-                            not (s in once and (once[s] != me or small is not None and small + body.size > cap)):
+                            (body.must or not (s in once and (once[s] != me or small is not None and small + body.size > cap))):
                         k = _args(b, j, body)
                         free = k is not None and body.size <= j - k + 1  # no bigger than the call and its args
-                        if k is not None and (free or size + body.size <= CALLER_LIMIT):
+                        if k is not None and (free or body.must or size + body.size <= CALLER_LIMIT):
                             nxt = b.link
                             cont = _expand1(fn, b, k, j, body)
                             x = b.link
@@ -997,14 +1127,18 @@ def expand_all(fns, limit, datarefs=()):
             if refs.get(sym) == 1:
                 owner[sym] = intern(fn.name)
     oncebodies = {}
+    wgslmust = _wgslmust(fns, byid) if D.T.name == 'wgsl' else ()
     for fn in order:
         s = intern(fn.name)
         once = not fn.lnk.export and refs.get(s, 0) == 1 and s not in data
         flimit = ONCE_LIMIT if once else limit * HINT if fn.name in hint else limit
         cap = None if once or fn.name in noinl or not refs.get(s) else flimit
         expand(fn, bodies, cap, oncebodies)
-        body = None if fn.name in noinl else snapshot(fn, flimit)
-        if body is not None and once and body.size > limit and s in owner:
+        must = s in wgslmust
+        body = snapshot(fn, float('inf')) if must else None if fn.name in noinl else snapshot(fn, flimit)
+        if body is not None and must:
+            body.must = True
+        elif body is not None and once and body.size > limit and s in owner:
             oncebodies[s] = owner[s]
         if body is not None:
             bodies[s] = body
@@ -1020,4 +1154,31 @@ def expand_all(fns, limit, datarefs=()):
             if s in byid and s not in live:
                 live.add(s)
                 work.append(byid[s])
+    if wgslmust:
+        _wgslcycles([fn for fn in fns if intern(fn.name) in live], byid, wgslmust)
     return [fn for fn in fns if intern(fn.name) in live]
+
+
+def _wgslcycles(fns, byid, must):
+    """WGSL: a call left to a function that must inline (_wgslmust) because it is in a cycle of calls: said as
+    the recursion it is, not as the pointer it is passed."""
+    from .util import intern
+    for fn in fns:
+        for s in _callees(fn):
+            if s not in must or s not in byid:
+                continue
+            prev = {s: None}  # breadth first from s back to s
+            work = [s]
+            while work:
+                c = work.pop(0)
+                for d in _callees(byid[c]):
+                    if d == s:
+                        path = [byid[c].name]
+                        while prev[c] is not None:
+                            c = prev[c]
+                            path.append(byid[c].name)
+                        raise D.BackendError('recursion is not supported in GPU code (%s)'
+                                             % ' -> '.join(path[::-1] + [byid[s].name]))
+                    if d in byid and d not in prev:
+                        prev[d] = c
+                        work.append(d)

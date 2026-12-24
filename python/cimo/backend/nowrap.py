@@ -328,7 +328,8 @@ def run(fn):
     if not any(i.nsw for b in fn.rpo[:fn.nblk] for i in b.ins[:b.nins]):
         return False
     changed = _folds(fn)
-    changed = _widen(fn) or changed
+    if D.T.name != 'wgsl':  # cimo.gpu: WGSL has no 64-bit integers, so an induction variable stays 32 bits there
+        changed = _widen(fn) or changed
     for b in fn.rpo[:fn.nblk]:
         for i in b.ins[:b.nins]:
             i.nsw = False

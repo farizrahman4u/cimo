@@ -71,6 +71,10 @@
         [
           "gpu",
           "GPU kernels"
+        ],
+        [
+          "webgpu",
+          "WebGPU"
         ]
       ]
     },

@@ -3270,6 +3270,21 @@ def _ctypename(t):
     return 'function'
 
 
+def _recordtextures(f):
+    """cimo (gpu): paraminfo['#gputextures'][function] = {parameter index: struct tag} for the parameters whose type
+    is a pointer to a struct tagged __cimo_gpu_... (the texture types of <cimo/gpu.h>, which are never defined)."""
+    from .cc import TYPEPOINTER, TYPESTRUCT
+    p, k, tex = f.type.params, 0, {}
+    while p:
+        t = p.type
+        if t.kind == TYPEPOINTER and t.base.kind == TYPESTRUCT and (t.base.tag or '').startswith('__cimo_gpu_'):
+            tex[k] = t.base.tag
+        p = p.next
+        k += 1
+    if tex:
+        paraminfo.setdefault('#gputextures', {})[f.decl.value.name] = tex
+
+
 def _isconst(d):
     from .cc import QUALCONST, TYPEARRAY
     t, const = d.type, d.qual & QUALCONST
@@ -3298,6 +3313,8 @@ def _recordparams(f):
     if f.type.isvararg:
         params.append('...')
     paraminfo.setdefault('#signatures', {})[f.decl.value.name] = (_ctypename(f.type.base), tuple(params))
+    if gpu:  # cimo (gpu): a parameter that is a texture of <cimo/gpu.h> (a pointer to a __cimo_gpu_* struct)
+        _recordtextures(f)
     # for the Python bindings: QBE's classes don't say that a w or l result is unsigned. A narrower
     # unsigned type is zero extended into its w, so it reads the same either way
     r = f.type.base

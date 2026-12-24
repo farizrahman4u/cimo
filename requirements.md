@@ -720,7 +720,8 @@ Neoverse N1, V1, V2), `-O3` is 1.55 to 1.73x ahead of it, and that's vectorizati
 
 ## GPU (planned 2026-11-02; explicit kernels to PTX built 2026-11-09)
 
-Built: explicit kernels to PTX through the NVIDIA driver ("PTX: built and measured" below). The rest is planned. Plain C runs on any GPU the machine has, including in a browser tab, with no vendor
+Built: explicit kernels to PTX through the NVIDIA driver ("PTX: built and measured" below), and the same explicit
+kernels to WGSL through WebGPU (milestone 1, "explicit kernels" part, below). The rest is planned. Plain C runs on any GPU the machine has, including in a browser tab, with no vendor
 toolkit and nothing to install beyond a driver. Tuned kernels are C too, shipped as source and compiled for
 the card on first use. cimo owns the targets; scramjit exposes them.
 
@@ -890,6 +891,26 @@ to 3 keep their order; milestone 4 is now the tuned GEMM only.
 1. **WGSL, plain.** The `matmul` above compiles and runs on WebGPU in a tab. Results match the CPU within rounding. Same GPU,
    against hand-written WGSL: speed, and compile time with passes on and off. Target: a 50-line kernel edit to dispatch
    in under 1 s. Proves type recovery, and how far plain loops get.
+
+   **Explicit kernels to WGSL: built.** `gpu/backend/wgsl/` (`emit.py`, `targ.py`), `cimo.gpu.wgsl()`, and the host
+   `gpu/webgpu.py` (not `gpu/host/`): the CUDA host's API over wgpu-py natively, and over the page's WebGPU through
+   Pyodide's `js` module, with `to_host_async`/`sync_async` where JSPI is missing. Every buffer is `array<u32>` and
+   every address a byte offset traced to one buffer, local array, constant table or `__gpu_shared` array (type
+   recovery as planned above, at word granularity rather than typed buffers); `double` and 64-bit integers are
+   refused, never narrowed; control flow is structured as the wasm backend does it (Ramsey), with branches out of nested loops
+   lowered to flag variables. WGSL requires inlining helpers that need the caller's buffer bindings. Scalar helpers can
+   remain separate functions. `nowrap` keeps loop counters at 32 bits.
+   User docs: `docs/docs/content/webgpu.md`. Tests: `tests/test_wgsl.py` (WGSL text and the refusals anywhere;
+   with wgpu and an adapter, kernels run against Python references: saxpy, the tiled matmul, `softmax.c` with bf16
+   loads, shared memory and barriers, structs by value, local arrays, integer and float semantics, `goto` and
+   `switch` structuring, launch checks), and `tests/webgpu/` (headless Edge, Chromium's Tint: cimo compiles in the
+   page under Pyodide; the page's own JS creates the pipelines and checks results).
+   Still open: the `#pragma cimo parallel` `matmul` above (parallel loops are not built for any target); speed and
+   compile time against hand-written WGSL; a check in this repository of `gpu/webgpu.py`'s browser path (`_Browser`):
+   our browser check drives WebGPU from JS and uses only the WGSL, and the path has run in a tab only through
+   scramjit's `tests/webgpu` (headless Edge on a hardware adapter: compiles with error scopes, launches,
+   `to_host_async`, host buffers through JSPI); `_Float16`, dynamic shared memory, and 8- and 16-bit stores to
+   buffers.
 2. **Host in C and SPIR-V.** `gpu/host/vulkan.c` and the same kernel natively. Cold-start cost of compiling
    the host measured.
 3. **Cooperative matrix.** One explicit GEMM on an RDNA3 or newer card, against the plain loop.

@@ -1,4 +1,5 @@
-"""cimo.gpu: explicit GPU kernels in C, compiled to PTX and loaded through the NVIDIA driver alone.
+"""cimo.gpu: explicit GPU kernels in C, compiled to PTX and loaded through the NVIDIA driver alone, or to WGSL for
+WebGPU (a browser tab, or wgpu natively).
 
     gpu = cimo.gpu.device()                   # the first CUDA device; no toolkit, just the driver (libcuda)
     k = cimo.compile(src, device=gpu)         # src includes <cimo/gpu.h> and defines __gpu_kernel functions
@@ -8,9 +9,12 @@
     a.to_host(host_buffer)
 
     cimo.gpu.ptx(src, sm=80)                  # the PTX text alone, on any machine
+    cimo.gpu.wgsl(src)                        # the same kernels as WGSL compute shaders, {name: text}
 
 The PTX backend is cimo.gpu.backend.ptx; the host side is gpu/host/cuda.c, compiled by cimo and linked to libcuda by
-dlsym. Device math (expf, ...) is C in gpu/lib, compiled into the same module when a kernel calls it.
+dlsym. Device math (expf, ...) is C in gpu/lib, compiled into the same module when a kernel calls it. The WGSL backend
+is cimo.gpu.backend.wgsl (float and 32-bit integers only: WGSL has no double and no 64-bit integers); its host side is
+cimo.gpu.webgpu.
 """
 
 import hashlib
@@ -64,8 +68,11 @@ _CALLS = re.compile(r'call (?:extern )?\$"?([A-Za-z_][\w.]*)')
 _DEFS = re.compile(r'^(?:export\s+)?function\s+(?:\S+\s+)?\$"?([A-Za-z_][\w.]*)', re.M)
 
 
-def frontend(src, filename='<string>', include_dirs=(), defines=(), nowrap=True):
-    """C source to (IR text, frontend info), with the device library functions it calls."""
+def frontend(src, filename='<string>', include_dirs=(), defines=(), nowrap=True, lib=True):
+    """C source to (IR text, frontend info), with the device library functions it calls (lib=False: without them,
+    for a target that has its own, as WGSL has exp)."""
+    if not lib:
+        return _ir(src, filename, include_dirs, defines, '', nowrap)
     extra, have = '', set()
     named = sorted({f for n, f in LIBFUNCS.items() if re.search(r'\b%s\b' % n, src)})  # most often: one compile
     for f in named:
@@ -86,16 +93,20 @@ INLINE = int(os.environ.get('CIMO_GPU_INLINE', '100000'))  # inline everything (
 MIDDLE = os.environ.get('CIMO_GPU_MIDDLE', '1') != '0'  # full unrolling of small constant-trip loops
 
 
-def codegen(ssa, info, passes=None):
-    """IR text to a cimo.gpu.backend.ptx.emit.Module."""
+def codegen(ssa, info, passes=None, target='ptx'):
+    """IR text to a cimo.gpu.backend.ptx.emit.Module, or for target 'wgsl' a cimo.gpu.backend.wgsl.emit.Module."""
     d = _driver()
     from ..backend import defs as D
     from ..backend.main import _Driver
     from ..backend.parse import parse
     from ..backend import ext as _ext
     from .. import middle as _middle
-    from .backend.ptx.targ import T_ptx
-    from .backend.ptx.emit import Module
+    if target == 'wgsl':
+        from .backend.wgsl.targ import T_wgsl as T_ptx
+        from .backend.wgsl.emit import Module
+    else:
+        from .backend.ptx.targ import T_ptx
+        from .backend.ptx.emit import Module
     mod = Module(info)
     opts = dict(math=True, fma=True, volatile=True, vla=True, cse=True, inline=INLINE, nowrap=True)
     passes = dict(passes or {})
@@ -198,6 +209,58 @@ def _ptx1(src, sm, include_dirs, defines, filename, version, passes):
     return text, _kernel_sigs(info, mod)
 
 
+def wgsl(src, include_dirs=(), defines=(), filename='<string>', passes=None):
+    """GPU kernel C to WGSL, on any machine: {kernel name: the text of its compute shader module}. Each module's
+    entry point is `main`; its block size is the overrides BX, BY, BZ. WGSL has float and 32-bit integers only:
+    double, 64-bit integers and what else it lacks raise cimo.CompileError."""
+    return dict(_wgsl(src, include_dirs, defines, filename, passes)[0])
+
+
+def _wgsl(src, include_dirs, defines, filename, passes):
+    """({kernel: WGSL text}, {kernel: [(C type, kind)]}), from the compile cache (`gpu-<key>.json`) when it has them.
+    kind: 'w' a 32-bit integer, 's' a float, 'p' a pointer read through, 'P' one stored through, ('struct', size)."""
+    import json
+    d = _driver()
+    pp = d._preprocess(src, filename, (INCLUDE,) + tuple(include_dirs), False, defines, 'arm64')
+    key = hashlib.sha256(repr((_sources_key(), d._code(pp), 'wgsl', sorted((passes or {}).items()),
+                               d._contract_gpu(), d._wraps(), MIDDLE, INLINE)).encode('utf-8', 'surrogateescape')
+                         ).hexdigest()[:24]
+    hit = _memo.get(key)
+    cdir = d._cache_dir()
+    path = cdir and os.path.join(cdir, 'gpu-%s.json' % key)
+    if hit is None and path and os.path.exists(path):
+        try:
+            with open(path) as f:
+                j = json.load(f)
+            hit = j['wgsl'], {k: [(c, tuple(v) if isinstance(v, list) else v) for c, v in ps]
+                              for k, ps in j['kernels'].items()}
+        except (OSError, ValueError, KeyError):
+            hit = None
+    if hit is not None:
+        _memo[key] = hit
+        return hit
+    with _lock:
+        ssa, info = frontend(src, filename, include_dirs, defines, (passes or {}).get('nowrap', True), lib=False)
+        mod = codegen(ssa, info, passes, 'wgsl')
+    try:
+        if not mod.kernels:
+            raise _driver_backend_error()('no __gpu_kernel function in the source')
+        hit = {k: mod.text(k) for k in mod.kernels}, {k: mod.signature(k) for k in mod.kernels}
+    except _driver_backend_error() as e:
+        raise d.CompileError(str(e)) from None
+    _memo[key] = hit
+    from .. import linker
+    if path and linker.cache_writes.get():
+        try:
+            tmp = path + '.tmp%d' % os.getpid()
+            with open(tmp, 'w') as f:
+                json.dump({'wgsl': hit[0], 'kernels': hit[1]}, f)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return hit
+
+
 def _driver_backend_error():
     from ..backend import defs as D
     return D.BackendError
@@ -225,4 +288,7 @@ def __getattr__(name):
                 'max_ptx'):
         from . import cuda
         return getattr(cuda, name)
+    if name == 'webgpu':
+        import importlib
+        return importlib.import_module('.webgpu', __name__)
     raise AttributeError(name)

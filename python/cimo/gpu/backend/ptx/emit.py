@@ -816,6 +816,9 @@ class _Gen:
         if name == '__cimo_gpu_barrier':
             self.w('bar.sync 0')
             return
+        if name.startswith('__cimo_gpu_tex_'):
+            raise PtxError('%s: the textures of <cimo/gpu.h> are WebGPU\'s (WGSL) only: on CUDA, read a buffer'
+                           % self.fn.name)
         if name == '__cimo_gpu_asm':
             self.asm(i, args)
             return

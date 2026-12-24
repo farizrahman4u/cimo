@@ -28,6 +28,7 @@
 - [In the browser](https://www.cimo.dev/docs/content/browser.md): Pyodide, JupyterLite and marimo
 - [Shipping code that uses cimo](https://www.cimo.dev/docs/content/distribution.md): Shipping code that uses cimo: dependency, vendored file, frozen apps
 - [GPU kernels](https://www.cimo.dev/docs/content/gpu.md): Explicit kernels in C on NVIDIA GPUs, through the driver alone
+- [WebGPU](https://www.cimo.dev/docs/content/webgpu.md): The same kernels as WGSL, natively through wgpu or in a browser tab
 
 ## Reference
 

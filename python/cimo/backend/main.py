@@ -59,7 +59,7 @@ class _Driver:
             inline.recorddata(self.dataitems, d)
         if self.dbg:
             return
-        if D.T.name == 'ptx':  # cimo.gpu: the PTX module collects the data
+        if D.T.name in ('ptx', 'wgsl'):  # cimo.gpu: the PTX or WGSL module collects the data
             self.outf.databuilder(d)
             return
         if D.T.name == 'wasm':  # cimo: the wasm target collects an object, not assembly
@@ -238,7 +238,7 @@ class _Driver:
             # cleanup passes again over the new code
             cfg.filldom(fn)
             if middle.run(fn):
-                if T.name == 'ptx':  # cimo.gpu: unrolled loops index arrays by constants, once folded
+                if T.name in ('ptx', 'wgsl'):  # cimo.gpu: unrolled loops index arrays by constants, once folded
                     from ..gpu.backend.ptx import canon
                     from . import scalar
                     cfg.filldom(fn)
@@ -269,8 +269,8 @@ class _Driver:
             cfg.fillloop(fn)
             if cse.hoistcons(fn):
                 ssa.filluse(fn)
-        if T.name in ('wasm', 'ptx'):  # cimo: no machine lowering; the engine (driver) allocates registers
-            if T.name == 'ptx':
+        if T.name in ('wasm', 'ptx', 'wgsl'):  # cimo: no machine lowering; the engine (driver) allocates registers
+            if T.name in ('ptx', 'wgsl'):
                 T.emitfn(fn, self.outf)
                 return
             D.unvolatile(fn)
